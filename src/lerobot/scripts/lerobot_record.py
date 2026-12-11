@@ -122,6 +122,7 @@ from lerobot.robots import (  # noqa: F401
     bi_rebot_b601_follower,
     bi_so_follower,
     earthrover_mini_plus,
+    franka_panda,
     hope_jr,
     koch_follower,
     make_robot_from_config,
@@ -151,6 +152,7 @@ from lerobot.teleoperators import (  # noqa: F401
     reachy2_teleoperator,
     rebot_102_leader,
     so_leader,
+    spacemouse,
     unitree_g1,
 )
 from lerobot.teleoperators.keyboard import KeyboardTeleop
@@ -207,6 +209,10 @@ class RecordConfig:
 
 def _is_rebot_rs_pico4(robot: Robot, teleop: Teleoperator | None) -> bool:
     return robot.name == "rebot_rs_follower" and teleop is not None and teleop.name == "pico4"
+
+
+def _is_franka_spacemouse(robot: Robot, teleop: Teleoperator | None) -> bool:
+    return robot.name == "franka_panda" and teleop is not None and teleop.name == "spacemouse"
 
 
 def _uses_xense_shifted_frames(robot: Robot, shift_frame: bool) -> bool:
@@ -291,6 +297,10 @@ def _cleanup_record_devices(robot: Robot, teleop: Teleoperator | None) -> None:
 
     special_rebot_rs_pico4 = _is_rebot_rs_pico4(robot, teleop)
     robot_resources = _rebot_rs_resources_present(robot) if special_rebot_rs_pico4 else robot.is_connected
+    # FrankaPanda.disconnect() is idempotent. Call it whenever the arm handle
+    # exists, e.g. when a camera dropped out and `is_connected` turned false
+    # while the velocity controller is still running.
+    robot_resources = robot_resources or getattr(robot, "_panda", None) is not None
 
     if special_rebot_rs_pico4 and robot_resources:
         try:
@@ -444,6 +454,14 @@ def record_loop(
                     # state captured after the reset trajectory.
                     previous_observation_frame = None
                     previous_sent_action = None
+                    timer.wait()
+                    timestamp = time.perf_counter() - start_episode_t
+                    continue
+                if _is_franka_spacemouse(robot, teleop) and teleop.get_reset_button():
+                    # Blocking point-to-point move back to the start position.
+                    # Nothing is sent or recorded for this tick.
+                    logging.info("SpaceMouse home button: Franka Panda returning to the start position.")
+                    robot.reset_to_initial_position()
                     timer.wait()
                     timestamp = time.perf_counter() - start_episode_t
                     continue

@@ -36,7 +36,7 @@ from lerobot.scripts.lerobot_record import (
     record_loop,
 )
 from lerobot.scripts.lerobot_replay import DatasetReplayConfig, ReplayConfig, replay
-from lerobot.scripts.lerobot_teleoperate import TeleoperateConfig, teleoperate
+from lerobot.scripts.lerobot_teleoperate import TeleoperateConfig, teleop_loop, teleoperate
 from lerobot.teleoperators import make_teleoperator_from_config
 from tests.fixtures.constants import DUMMY_REPO_ID
 from tests.mocks.mock_robot import MockRobotConfig
@@ -445,3 +445,140 @@ def test_rebot_rs_pico4_record_lifecycle_uses_safe_pose_sync():
     calls.clear()
     _cleanup_record_devices(robot, teleop)
     assert calls == ["robot.safe_home", "teleop.disconnect", "robot.disconnect"]
+
+
+def _franka_spacemouse_rig(home_presses: list[bool]):
+    """Mock rig named like Franka Panda + SpaceMouse, with a scripted home button."""
+
+    robot = make_robot_from_config(MockRobotConfig(n_motors=1, random_values=False, static_values=[0.0]))
+    teleop = make_teleoperator_from_config(
+        MockTeleopConfig(n_motors=1, random_values=False, static_values=[10.0])
+    )
+    robot.name = "franka_panda"
+    teleop.name = "spacemouse"
+    calls = []
+    presses = iter(home_presses)
+    teleop.get_reset_button = lambda: next(presses, False)
+    robot.reset_to_initial_position = lambda: calls.append("home") or True
+    send_action = robot.send_action
+
+    def spy_send_action(action):
+        calls.append("send")
+        return send_action(action)
+
+    robot.send_action = spy_send_action
+    robot.connect()
+    teleop.connect()
+    return robot, teleop, calls
+
+
+def test_franka_spacemouse_record_loop_homes_without_recording_that_tick():
+    robot, teleop, calls = _franka_spacemouse_rig(home_presses=[False, True, False])
+    teleop_action_processor, robot_action_processor, robot_observation_processor = make_default_processors()
+    events = {"exit_early": False, "stop_recording": False, "rerecord_episode": False}
+    ticks = iter(range(3))
+
+    def get_observation():
+        tick = next(ticks)
+        if tick == 2:
+            events["exit_early"] = True
+        return {"motor_1.pos": float(tick)}
+
+    robot.get_observation = get_observation
+
+    class DatasetSpy:
+        fps = 1000
+        features = {
+            "observation.state": {"dtype": "float32", "shape": (1,), "names": ["motor_1.pos"]},
+            "action": {"dtype": "float32", "shape": (1,), "names": ["motor_1.pos"]},
+        }
+
+        def __init__(self):
+            self.frames = []
+
+        def add_frame(self, frame):
+            self.frames.append(frame)
+
+    dataset = DatasetSpy()
+    try:
+        record_loop(
+            robot=robot,
+            events=events,
+            fps=dataset.fps,
+            teleop_action_processor=teleop_action_processor,
+            robot_action_processor=robot_action_processor,
+            robot_observation_processor=robot_observation_processor,
+            teleop=teleop,
+            dataset=dataset,
+            control_time_s=1.0,
+            single_task="home",
+        )
+    finally:
+        teleop.disconnect()
+        robot.disconnect()
+
+    assert calls == ["send", "home", "send"]
+    # The tick spent homing is neither sent nor recorded.
+    assert [float(frame["observation.state"][0]) for frame in dataset.frames] == [0.0, 2.0]
+
+
+def test_franka_spacemouse_teleop_loop_homes_on_button():
+    robot, teleop, calls = _franka_spacemouse_rig(home_presses=[False, True])
+    teleop_action_processor, robot_action_processor, robot_observation_processor = make_default_processors()
+    ticks = iter(range(100))
+    robot.get_observation = lambda: {"motor_1.pos": float(next(ticks))}
+    original_get_action = teleop.get_action
+
+    def get_action():
+        if len(calls) >= 3:
+            raise KeyboardInterrupt
+        return original_get_action()
+
+    teleop.get_action = get_action
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            teleop_loop(
+                teleop=teleop,
+                robot=robot,
+                fps=1000,
+                teleop_action_processor=teleop_action_processor,
+                robot_action_processor=robot_action_processor,
+                robot_observation_processor=robot_observation_processor,
+            )
+    finally:
+        teleop.disconnect()
+        robot.disconnect()
+
+    assert calls == ["send", "home", "send"]
+
+
+def test_home_button_is_ignored_for_other_rigs():
+    robot, teleop, calls = _franka_spacemouse_rig(home_presses=[True, True])
+    robot.name = "mock_robot"
+    teleop_action_processor, robot_action_processor, robot_observation_processor = make_default_processors()
+    events = {"exit_early": False, "stop_recording": False, "rerecord_episode": False}
+    ticks = iter(range(2))
+
+    def get_observation():
+        tick = next(ticks)
+        if tick == 1:
+            events["exit_early"] = True
+        return {"motor_1.pos": float(tick)}
+
+    robot.get_observation = get_observation
+    try:
+        record_loop(
+            robot=robot,
+            events=events,
+            fps=1000,
+            teleop_action_processor=teleop_action_processor,
+            robot_action_processor=robot_action_processor,
+            robot_observation_processor=robot_observation_processor,
+            teleop=teleop,
+            control_time_s=1.0,
+        )
+    finally:
+        teleop.disconnect()
+        robot.disconnect()
+
+    assert calls == ["send", "send"]
