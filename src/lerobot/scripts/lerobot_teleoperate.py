@@ -92,6 +92,7 @@ from lerobot.robots import (  # noqa: F401
     bi_rebot_b601_follower,
     bi_so_follower,
     earthrover_mini_plus,
+    franka_panda,
     hope_jr,
     koch_follower,
     make_robot_from_config,
@@ -123,6 +124,7 @@ from lerobot.teleoperators import (  # noqa: F401
     reachy2_teleoperator,
     rebot_102_leader,
     so_leader,
+    spacemouse,
     unitree_g1,
 )
 from lerobot.teleoperators.pico4.rebot_b601_bridge import RebotB601PicoTeleopSession
@@ -175,6 +177,12 @@ class TeleoperateConfig:
     display_compressed_images: bool = False
 
 
+def _is_franka_spacemouse(robot: Robot, teleop: Teleoperator) -> bool:
+    """Whether the SpaceMouse home button should send the Franka Panda to its start position."""
+
+    return robot.name == "franka_panda" and teleop.name == "spacemouse"
+
+
 def teleop_loop(
     teleop: Teleoperator,
     robot: Robot,
@@ -212,6 +220,7 @@ def teleop_loop(
     # warning when the loop cannot keep up and the summary of where the time went.
     timer = CycleTimer(fps, records_data=False)
     start = time.perf_counter()
+    franka_spacemouse = _is_franka_spacemouse(robot, teleop)
     try:
         while True:
             timer.tick()
@@ -230,6 +239,15 @@ def teleop_loop(
             with timer.section("teleop"):
                 # Get teleop action
                 raw_action = teleop.get_action()
+
+                if franka_spacemouse and teleop.get_reset_button():
+                    # Blocking point-to-point move; no action is sent this tick.
+                    logging.info("SpaceMouse home button: Franka Panda returning to the start position.")
+                    robot.reset_to_initial_position()
+                    timer.wait()
+                    if duration is not None and time.perf_counter() - start >= duration:
+                        return
+                    continue
 
                 # Process teleop action through pipeline
                 teleop_action = teleop_action_processor((raw_action, obs))
@@ -590,6 +608,10 @@ def _cleanup_teleoperate_session(
     robot_resources = (
         _rebot_rs_resources_present(robot) if special_rebot_rs_pico4 else _device_is_connected(robot)
     )
+    # FrankaPanda.disconnect() is idempotent. Call it whenever the arm handle
+    # exists, e.g. when a camera dropped out and `is_connected` turned false
+    # while the velocity controller is still running.
+    robot_resources = robot_resources or getattr(robot, "_panda", None) is not None
 
     if special_rebot_rs_pico4 and robot_resources and not dryrun:
         try:

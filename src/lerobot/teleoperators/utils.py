@@ -71,6 +71,10 @@ def make_teleoperator_from_config(config: TeleoperatorConfig) -> "Teleoperator":
         from .bi_pico4 import BiPico4
 
         return BiPico4(config)
+    elif config.type == "spacemouse":
+        from .spacemouse import SpaceMouseTeleop
+
+        return SpaceMouseTeleop(config)
     elif config.type == "keyboard_ee":
         from .keyboard.teleop_keyboard import KeyboardEndEffectorTeleop
 

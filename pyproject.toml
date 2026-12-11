@@ -196,6 +196,12 @@ reachy2 = [
 # Seeed Studio reBot B601-DM follower (motorbridge / CAN) + StarArm102 / reBot Arm 102
 # leader (motorbridge-smart-servo / FashionStar UART servos).
 rebot = ["lerobot[motorbridge-dep]", "lerobot[motorbridge-smart-servo-dep]"]
+# Franka Emika Panda through panda_py. The PyPI wheels are Linux x86_64 only and are built
+# against libfranka 0.9.2 (FER, robot system >= 4.2.1); other robot system versions need the
+# matching wheel from the panda-py GitHub releases instead.
+franka = ["panda-python>=1.1.0,<2.0.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# 3Dconnexion SpaceMouse teleoperator. Both the 1.x and 2.x pyspacemouse APIs are supported.
+spacemouse = ["pyspacemouse>=1.1.0,<3.0.0"]
 kinematics = ["lerobot[placo-dep]"]
 intelrealsense = [
     "pyrealsense2>=2.55.1.6486,<2.57.0 ; sys_platform != 'darwin'",
